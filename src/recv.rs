@@ -4,17 +4,16 @@ use std::net::UdpSocket;
 use std::time::{Duration, Instant};
 use crate::diagnostics::Diagnostics;
 use crate::output::Playback;
+use crate::receive_order::{concealment_frames, PacketOrder};
 use crate::vban;
 use crate::vban::VBAN_MAX_PACKET_SIZE;
-
-const MAX_CACHED_PACKETS: usize = 32;
 
 pub struct ReceiveStream {
     stream_name: String,
     pending_frames: Vec<(vban::VBanPacket, Vec<u8>)>,
     seen_stream_names: HashSet<String>,
-    sequential_last_received_seq: u32,
-    last_played_seq: u32,
+    order: PacketOrder,
+    previous_audio: Option<(u32, u8, u16)>,
     socket: UdpSocket,
     diagnostics: Option<Diagnostics>,
 }
@@ -27,10 +26,10 @@ impl ReceiveStream {
     ) -> Result<ReceiveStream, io::Error> {
         let new = ReceiveStream {
             stream_name,
-            pending_frames: Vec::with_capacity(MAX_CACHED_PACKETS),
+            pending_frames: Vec::new(),
             seen_stream_names: HashSet::<String>::new(),
-            sequential_last_received_seq: 0,
-            last_played_seq: 0,
+            order: PacketOrder::default(),
+            previous_audio: None,
             socket:  UdpSocket::bind(bind_ip)?,
             diagnostics: diagnostics.then(|| Diagnostics::new(Instant::now())),
         };
@@ -104,11 +103,19 @@ impl ReceiveStream {
                 header.get_channels(),
                 Instant::now(),
             );
-            d.counts.pending_peak = d.counts.pending_peak.max(self.pending_frames.len() + 1);
         }
 
-        self.sequential_last_received_seq = this_seq.max(self.sequential_last_received_seq);
+        // Late or duplicate packets must not accumulate while waiting for a hole.
+        if !self.order.is_future(this_seq)
+            || self.pending_frames.iter()
+                .any(|(header, _)| header.get_seq_num() == this_seq)
+        {
+            return;
+        }
         self.pending_frames.push((header, bytes_data.to_vec()));
+        if let Some(d) = &mut self.diagnostics {
+            d.counts.pending_peak = d.counts.pending_peak.max(self.pending_frames.len());
+        }
     }
 
     pub fn do_receive(&mut self) {
@@ -116,7 +123,7 @@ impl ReceiveStream {
             eprintln!("diagnostics enabled: 5-second summaries on stderr; counters are per window, times are milliseconds unless labeled otherwise");
         }
         let mut playback = Playback::new();
-        loop {
+        'receive: loop {
             if let Some(d) = &mut self.diagnostics {
                 let now = Instant::now();
                 if d.tick(now) {
@@ -145,63 +152,33 @@ impl ReceiveStream {
             }
             self.get_network_data();
 
-            /* make the packet sequentially consistent... */
-            let mut next_frame_found = false;
-            let mut audio_data: Option<&Vec<u8>> = None;
-            let mut header: Option<&vban::VBanPacket> = None;
-            for (head, data) in self.pending_frames.iter() {
-                let delta = head.get_seq_num() as i32 - self.last_played_seq as i32;
-                if delta == 1 || self.last_played_seq == 0 {
-                    header = Some(head);
-                    audio_data = Some(data);
-                    next_frame_found = true;
-                    break;
-                }
-            }
-
-            if !next_frame_found {
-                if !self.pending_frames.is_empty() {
+            let now = Instant::now();
+            let next = self.order.next(
+                self.pending_frames.iter().map(|(header, _)| header.get_seq_num()),
+                now,
+            );
+            let Some(index) = next else {
+                if self.order.waiting() {
                     if let Some(d) = &mut self.diagnostics {
-                        d.waiting(Instant::now());
+                        d.waiting(now);
                     }
                 }
-                /* dropped packet heruistic */
-                let mut delta_min = i32::MAX;
-                if self.pending_frames.len() >= MAX_CACHED_PACKETS {
-                    /* use packet closest to last played */
-
-                    for (head, data) in self.pending_frames.iter() {
-                        let delta = head.get_seq_num() as i32 - self.last_played_seq as i32;
-                        if delta > 0 && /* packet comes afterwards and */
-                            delta < delta_min /* is the closest to the last played */ {
-                            header = Some(head);
-                            audio_data = Some(data);
-                            delta_min = delta
-                        }
-                    }
-                } else {
-                    /* we can still wait for a little longer */
-                    continue;
-                }
-            }
-
-            if header.is_none() || audio_data.is_none() {
-                /* should never happen */
                 continue;
-            }
+            };
 
-            let uheader = header.unwrap();
+            let (uheader, aud) = self.pending_frames.remove(index);
             if let Some(d) = &mut self.diagnostics {
-                d.selected(uheader.get_seq_num(), Instant::now());
+                d.selected(uheader.get_seq_num(), now);
             }
-            self.last_played_seq = uheader.get_seq_num();
+            let missing = self.order.selected(uheader.get_seq_num());
+            self.drop_old_packets();
 
             /* push the data */
             let sr = uheader.get_sr().unwrap() as u32;
             let frames = uheader.get_frame_count();
-            let max_smp = frames as usize * uheader.get_channels() as usize;
+            let channels = uheader.get_channels();
+            let max_smp = frames as usize * channels as usize;
             let max_bytes = max_smp * std::mem::size_of::<i16>();
-            let aud = audio_data.unwrap();
 
             let recv_len = aud.len();
             if max_bytes < recv_len {
@@ -216,38 +193,61 @@ impl ReceiveStream {
                     d.counts.truncated += 1;
                 }
                 eprintln!("received truncated audio packet; skipping");
-                self.drop_old_packets();
+                self.previous_audio = None;
                 continue;
             }
-            let write_started = self.diagnostics.as_ref().map(|_| Instant::now());
-            let reopened = playback.write(
-                &aud[..max_bytes],
-                sr,
-                uheader.get_channels(),
-                frames,
-                self.diagnostics.as_mut(),
-            );
-            if let (Some(d), Some(started)) = (&mut self.diagnostics, write_started) {
-                d.counts.playback_call_time = d.counts.playback_call_time.max(started.elapsed());
+
+            if let Some((previous_rate, previous_channels, previous_frames)) = self.previous_audio {
+                if (previous_rate, previous_channels) == (sr, channels) {
+                    let mut remaining = concealment_frames(missing, previous_frames, sr);
+                    // Keep writes within the normal VBAN packet size. Never
+                    // allocate or replay silence proportional to a large gap.
+                    if remaining > 0 {
+                        let silence = vec![0u8; previous_frames as usize * channels as usize * 2];
+                        while remaining > 0 {
+                            let fill_frames = remaining.min(previous_frames as u32) as u16;
+                            let fill_bytes = fill_frames as usize * channels as usize * 2;
+                            if let Some(d) = &mut self.diagnostics {
+                                d.counts.concealment_ms += fill_frames as f64 * 1000.0 / sr as f64;
+                            }
+                            if self.write_audio(
+                                &mut playback, &silence[..fill_bytes], sr, channels, fill_frames,
+                            ) {
+                                self.discard_buffered_audio();
+                                continue 'receive;
+                            }
+                            remaining -= fill_frames as u32;
+                        }
+                    }
+                }
             }
-            if reopened {
+            self.previous_audio = Some((sr, channels, frames));
+            if self.write_audio(&mut playback, &aud[..max_bytes], sr, channels, frames) {
                 self.discard_buffered_audio();
                 continue;
             }
-
-            /* discard all that came before */
-            self.drop_old_packets();
         };
     }
 
-    fn drop_old_packets(&mut self) {
-        let new_pending_frames: Vec<(vban::VBanPacket, Vec<u8>)> = self.pending_frames
-            .iter()
-            .filter(|p| p.0.get_seq_num() > self.last_played_seq)
-            .cloned()
-            .collect();
+    fn write_audio(
+        &mut self,
+        playback: &mut Playback,
+        data: &[u8],
+        rate: u32,
+        channels: u8,
+        frames: u16,
+    ) -> bool {
+        let started = self.diagnostics.as_ref().map(|_| Instant::now());
+        let reopened = playback.write(data, rate, channels, frames, self.diagnostics.as_mut());
+        if let (Some(d), Some(started)) = (&mut self.diagnostics, started) {
+            d.counts.playback_call_time = d.counts.playback_call_time.max(started.elapsed());
+        }
+        reopened
+    }
 
-        self.pending_frames = new_pending_frames;
+    fn drop_old_packets(&mut self) {
+        self.pending_frames
+            .retain(|(header, _)| self.order.is_future(header.get_seq_num()));
     }
 
     fn discard_buffered_audio(&mut self) {
@@ -255,8 +255,8 @@ impl ReceiveStream {
             d.reset(self.pending_frames.len(), Instant::now());
         }
         self.pending_frames.clear();
-        self.last_played_seq = 0;
-        self.sequential_last_received_seq = 0;
+        self.order = PacketOrder::default();
+        self.previous_audio = None;
         // Bound the drain so a continuously sending peer cannot starve output
         // checks. These packets may have queued while PortAudio reopened.
         let mut buffer = [0u8; VBAN_MAX_PACKET_SIZE];

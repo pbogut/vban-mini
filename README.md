@@ -13,6 +13,19 @@ The audio device used is the one set by default in your system.
 
 On Windows, receive mode automatically follows changes to the normal default playback device (not the communications default). It checks every 500 ms and reopens playback on the new output, with a brief audio gap during the switch. If the output is temporarily unavailable, it retries automatically and discards old audio so playback can resume near the live stream. The new output must support the incoming stream's sample rate and channel count.
 
+## Packet-loss recovery
+
+Receive mode plays in-order packets immediately. When a later packet exposes a
+missing sequence number, it allows 5 ms for reordering, then continues with the
+nearest available packet instead of waiting for 32 packets to accumulate. The
+deadline is checked by the receive loop, so scheduling or a device check can make
+the actual wait slightly longer. There is no added startup/prebuffering delay.
+
+For matching audio formats, missing audio is estimated from the previous packet's
+frame count and filled with silence, capped at 20 ms per gap. Larger losses resume
+near the available audio rather than queuing a long stretch of silence. Packets
+arriving after their sequence has been skipped, and duplicates, are discarded.
+
 ## Diagnosing audio dropouts
 
 Add `--diagnostics` in receive mode to print a summary to stderr every five seconds.
@@ -34,6 +47,9 @@ window length. Counts and maximum durations cover that window, except where note
 
 - `underflows`: PortAudio reported that output ran out of audio. The first/last
   occurrence times are seconds since diagnostics started.
+- `concealment_ms`: estimated missing audio submitted as silence, including write
+  attempts while output is unavailable. `writes` includes actual PortAudio write
+  calls for both received audio and concealment.
 - `forward_jumps` / `jumped_slots`: sequence gaps observed on receipt;
   `late_or_duplicate`: packets at or behind the highest observed sequence. These
   are **not proof of network loss**: packets can arrive out of order, and a sender
@@ -42,7 +58,7 @@ window length. Counts and maximum durations cover that window, except where note
   selects packets for playback. Selection does not guarantee audio was played:
   truncated packets and unavailable output are counted separately.
 - `pending`, `pending_audio_ms`: current application queue size and nominal audio
-  duration (including any stale/duplicate packets); `peak_packets`: largest queue
+  duration; `peak_packets`: largest queue
   size in the window. This does not measure the UDP socket or audio device buffers.
 - `order_wait_ms`: total time spent waiting for the expected sequence while other
   packets are queued. An ongoing wait is split across reporting windows.

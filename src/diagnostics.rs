@@ -22,6 +22,7 @@ pub struct Counters {
     pub write_time: Duration,
     pub playback_call_time: Duration,
     pub writes: u64,
+    pub concealment_ms: f64,
     pub underflows: u64,
     pub first_underflow_s: Option<f64>,
     pub last_underflow_s: Option<f64>,
@@ -174,7 +175,7 @@ impl Diagnostics {
              rx: packets={} audio_ms={:.1} format={:?} packet_frames_min_max={:?} forward_jumps={} jumped_slots={} late_or_duplicate={} selected_skipped_slots={}\n\
              queue: pending={} pending_audio_ms={pending_audio_ms:.1} peak_packets={} order_wait_ms={:.1} resets={} discarded_pending={} drained_datagrams={}\n\
              timing: max_receive_gap_ms={:.1} receive_idle_ms={:.1} max_loop_gap_ms={:.1} max_idle_sleep_ms={:.1} max_device_poll_ms={:.1} max_pa_write_ms={:.1} max_playback_call_ms={:.1}\n\
-             output: writes={} underflows={} underflow_first_last_s={:?}/{:?} errors={} open_attempts={} opens={} unavailable_packets={} device_changes={} reported_latency_ms={:?} reported_rate={:?} last_error={:?}\n\
+             output: writes={} concealment_ms={:.1} underflows={} underflow_first_last_s={:?}/{:?} errors={} open_attempts={} opens={} unavailable_packets={} device_changes={} reported_latency_ms={:?} reported_rate={:?} last_error={:?}\n\
              input: socket_errors={} last_socket_error={:?} truncated={} oversized={}",
             (now - self.started).as_secs_f64(),
             c.packets, c.audio_ms, self.format, self.packet_frames, c.forward_jumps,
@@ -182,7 +183,7 @@ impl Diagnostics {
             pending, c.pending_peak, ms(c.order_wait), c.resets, c.discarded_pending, c.drained_datagrams,
             ms(c.receive_gap), self.last_received.map(|last| ms(now - last)).unwrap_or(0.0),
             ms(c.loop_gap), ms(c.idle_sleep_time), ms(c.poll_time), ms(c.write_time), ms(c.playback_call_time),
-            c.writes, c.underflows, c.first_underflow_s, c.last_underflow_s, c.output_errors,
+            c.writes, c.concealment_ms, c.underflows, c.first_underflow_s, c.last_underflow_s, c.output_errors,
             c.open_attempts, c.opens, c.unavailable_packets, c.device_changes,
             self.output_latency_ms, self.output_sample_rate, self.last_output_error,
             c.socket_errors, self.last_socket_error, c.truncated, c.oversized,
