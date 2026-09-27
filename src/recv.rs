@@ -1,16 +1,10 @@
 use std::collections::HashSet;
 use std::{io, thread};
-use portaudio::{Blocking, Output, PortAudio, Stream};
-use portaudio::stream::{Buffer, OutputSettings};
-
-use std::io::Cursor;
 use std::net::UdpSocket;
 use std::time::Duration;
-use byteorder::{ReadBytesExt, LittleEndian};
+use crate::output::Playback;
 use crate::vban;
 use crate::vban::VBAN_MAX_PACKET_SIZE;
-
-type BlockingStream<T> = Stream<Blocking<Buffer>, Output<T>>;
 
 const MAX_CACHED_PACKETS: usize = 32;
 
@@ -21,8 +15,6 @@ pub struct ReceiveStream {
     sequential_last_received_seq: u32,
     last_played_seq: u32,
     socket: UdpSocket,
-    stream: Option<BlockingStream<i16>>,
-    last_frames_pushed: u16
 }
 
 impl ReceiveStream {
@@ -34,8 +26,6 @@ impl ReceiveStream {
             sequential_last_received_seq: 0,
             last_played_seq: 0,
             socket:  UdpSocket::bind(bind_ip)?,
-            stream: None,
-            last_frames_pushed: 0
         };
 
         new.socket.set_nonblocking(true)?;
@@ -48,11 +38,7 @@ impl ReceiveStream {
             Ok((b, f)) => (b, f),
             Err(ref _e) => {
                 /* rest for a bit before pushing new data */
-                if let Some(s) = &self.stream {
-                    let secs = (self.last_frames_pushed as f32) / s.info().sample_rate as f32 * 0.5;
-                    let d = Duration::from_secs_f32(secs);
-                    thread::sleep(d);
-                }
+                thread::sleep(Duration::from_millis(1));
 
                 return
             }
@@ -91,8 +77,12 @@ impl ReceiveStream {
         self.pending_frames.push((header, bytes_data.to_vec()));
     }
 
-    pub fn do_receive(&mut self, pa: &PortAudio) {
+    pub fn do_receive(&mut self) {
+        let mut playback = Playback::new();
         loop {
+            if playback.poll() {
+                self.discard_buffered_audio();
+            }
             self.get_network_data();
 
             /* make the packet sequentially consistent... */
@@ -138,27 +128,8 @@ impl ReceiveStream {
             let uheader = header.unwrap();
             self.last_played_seq = uheader.get_seq_num();
 
-            /* create a stream if necessary */
-            if self.stream.is_none()
-            {
-                let sr_opt = uheader.get_sr();
-                let chans = uheader.get_channels();
-                if sr_opt.is_ok() {
-                    let sr = sr_opt.unwrap();
-                    self.stream = Self::create_stream(&pa, sr as f64, chans)
-                }
-            }
-
-            /* recreate stream if necessary */
-            if let Some(s) = &mut self.stream {
-                let sr = uheader.get_sr().unwrap();
-                if s.info().sample_rate != sr as f64 {
-                    self.stream = Self::create_stream(&pa, sr as f64, uheader.get_channels())
-                }
-            }
-
             /* push the data */
-            let sr = uheader.get_sr().unwrap() as f32;
+            let sr = uheader.get_sr().unwrap() as u32;
             let frames = uheader.get_frame_count();
             let max_smp = frames as usize * uheader.get_channels() as usize;
             let max_bytes = max_smp * std::mem::size_of::<i16>();
@@ -169,15 +140,18 @@ impl ReceiveStream {
                 eprintln!("received bytes ({recv_len}) greater than number of samples specified by header ({max_bytes})")
             }
 
-            if let Some(s) = &mut self.stream {
-                if let Err(e) = Self::push_audio_buffer(&aud[0..max_bytes], s) {
-                    eprintln!("error in output stream: '{}' carrying on.", e)
-                }
+            if recv_len < max_bytes {
+                eprintln!("received truncated audio packet; skipping");
+                self.drop_old_packets();
+                continue;
+            }
+            if playback.write(&aud[..max_bytes], sr, uheader.get_channels(), frames) {
+                self.discard_buffered_audio();
+                continue;
             }
 
             /* discard all that came before */
             self.drop_old_packets();
-            self.last_frames_pushed = frames;
         };
     }
 
@@ -191,24 +165,17 @@ impl ReceiveStream {
         self.pending_frames = new_pending_frames;
     }
 
-    fn push_audio_buffer(data: &[u8], s: &mut BlockingStream<i16>) -> Result<(), portaudio::Error> {
-        let samp_cnt = data.len() as u32 / 2; // i16 frames,
-        let frame_cnt = samp_cnt / 2;
-        s.write(frame_cnt, |out| {
-            let mut cursor = Cursor::new(data);
-            for i in 0..out.len() {
-                out[i as usize] = cursor.read_i16::<LittleEndian>().unwrap();
+    fn discard_buffered_audio(&mut self) {
+        self.pending_frames.clear();
+        self.last_played_seq = 0;
+        self.sequential_last_received_seq = 0;
+        // Bound the drain so a continuously sending peer cannot starve output
+        // checks. These packets may have queued while PortAudio reopened.
+        let mut buffer = [0u8; VBAN_MAX_PACKET_SIZE];
+        for _ in 0..256 {
+            if self.socket.recv_from(&mut buffer).is_err() {
+                break;
             }
-        })
-    }
-
-    fn create_stream(pa: &PortAudio, sample_rate: f64, chans: u8) -> Option<Stream<Blocking<Buffer>, Output<i16>>> {
-        let out_sett: OutputSettings<i16> = pa.default_output_stream_settings(chans as i32, sample_rate, 1024)
-            .expect("it was not possible to initialize stream settings");
-        let mut s = pa.open_blocking_stream(out_sett)
-            .expect("couldn't open the stream");
-        s.start()
-            .expect("couldn't start the stream");
-        Some(s)
+        }
     }
 }

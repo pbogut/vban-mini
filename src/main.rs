@@ -1,6 +1,9 @@
 mod vban;
 mod recv;
 mod transmit;
+mod output;
+#[cfg(windows)]
+mod windows_output;
 
 extern crate portaudio;
 
@@ -32,24 +35,20 @@ fn main() {
     println!("vban-mini started");
     println!("bind ip: {}", args.bind_ip);
 
-    let pa = PortAudio::new().expect("couldn't open portaudio");
-
     if args.transmit_ip.is_none() {
-        let def_out = pa.default_output_device().expect("no default audio output device");
-        let out_info = pa.device_info(def_out).unwrap();
-
-        println!("receive mode: here's the device we're opening up: {out_info:#?}");
+        println!("receive mode: using the system default audio output");
 
         let mut s = recv::ReceiveStream::new(args.stream_name, args.bind_ip);
         match s {
             Ok(ref mut rs) => {
-                rs.do_receive(&pa);
+                rs.do_receive();
             }
             Err(ref e) => {
                 panic!("{}", e)
             }
         }
     } else {
+        let pa = PortAudio::new().expect("couldn't open portaudio");
         let def_out = pa.default_input_device().expect("no default audio input device");
         let out_info = pa.device_info(def_out).unwrap();
 

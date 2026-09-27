@@ -9,4 +9,6 @@ If you are comfortable with command line interfaces and generally know how to us
 
 `--stream-name` Allows you to filter the signal of the stream you want to actually use. By default it is `Stream1`.
 
-The audio device used is the one set by default in your system. This won't be changed, as it seems to be a limitation of the rust bindings for portaudio.
+The audio device used is the one set by default in your system.
+
+On Windows, receive mode automatically follows changes to the normal default playback device (not the communications default). It checks every 500 ms and reopens playback on the new output, with a brief audio gap during the switch. If the output is temporarily unavailable, it retries automatically and discards old audio so playback can resume near the live stream. The new output must support the incoming stream's sample rate and channel count.
