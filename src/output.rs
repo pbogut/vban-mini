@@ -1,3 +1,4 @@
+use crate::diagnostics::Diagnostics;
 use byteorder::{LittleEndian, ReadBytesExt};
 use portaudio::stream::Buffer;
 use portaudio::{Blocking, Output, PortAudio, Stream};
@@ -182,23 +183,52 @@ impl Playback {
 
     // A successful reopen asks the receiver to discard stale network audio
     // before writing anything to the new stream.
-    pub fn write(&mut self, data: &[u8], sample_rate: u32, channels: u8, frames: u16) -> bool {
+    pub fn write(
+        &mut self,
+        data: &[u8],
+        sample_rate: u32,
+        channels: u8,
+        frames: u16,
+        mut diagnostics: Option<&mut Diagnostics>,
+    ) -> bool {
         if self.stream.is_some() && self.format != Some((sample_rate, channels)) {
             self.close_stream();
             self.reconnect.changed(Instant::now());
         }
         if self.stream.is_none() {
             if !self.reconnect.ready(Instant::now()) {
+                if let Some(d) = diagnostics.as_deref_mut() {
+                    d.counts.unavailable_packets += 1;
+                }
                 return false;
             }
             #[cfg(windows)]
             if self.devices.device.endpoint == Some(None) {
+                if let Some(d) = diagnostics.as_deref_mut() {
+                    d.counts.unavailable_packets += 1;
+                }
                 self.reconnect.failed(Instant::now());
                 return false;
             }
+            if let Some(d) = diagnostics.as_deref_mut() {
+                d.counts.open_attempts += 1;
+            }
             match self.open(sample_rate, channels) {
-                Ok(()) => return true,
+                Ok(()) => {
+                    if let Some(d) = diagnostics.as_deref_mut() {
+                        d.counts.opens += 1;
+                        let info = self.stream.as_ref().unwrap().info();
+                        d.output_latency_ms = Some(info.output_latency * 1000.0);
+                        d.output_sample_rate = Some(info.sample_rate);
+                    }
+                    return true;
+                }
                 Err(error) => {
+                    if let Some(d) = diagnostics.as_deref_mut() {
+                        d.counts.output_errors += 1;
+                        d.counts.unavailable_packets += 1;
+                        d.last_output_error = Some(error.to_string());
+                    }
                     self.failed(error);
                     return false;
                 }
@@ -206,12 +236,25 @@ impl Playback {
         }
 
         let stream = self.stream.as_mut().unwrap();
+        let write_started = diagnostics.as_ref().map(|_| Instant::now());
         let result = stream.write(frames as u32, |out| {
             let mut cursor = Cursor::new(data);
             for sample in out {
                 *sample = cursor.read_i16::<LittleEndian>().unwrap();
             }
         });
+        if let (Some(d), Some(started)) = (diagnostics.as_deref_mut(), write_started) {
+            d.counts.writes += 1;
+            d.counts.write_time = d.counts.write_time.max(started.elapsed());
+            if let Err(error) = result {
+                if error == portaudio::Error::OutputUnderflowed {
+                    d.underflow(Instant::now());
+                } else {
+                    d.counts.output_errors += 1;
+                    d.last_output_error = Some(error.to_string());
+                }
+            }
+        }
         if let Err(error) = result {
             // Underflow reports a timing gap, not a broken device.
             if error != portaudio::Error::OutputUnderflowed {

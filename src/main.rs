@@ -2,6 +2,7 @@ mod vban;
 mod recv;
 mod transmit;
 mod output;
+mod diagnostics;
 #[cfg(windows)]
 mod windows_output;
 
@@ -21,7 +22,11 @@ struct Args {
     bind_ip: String,
 
     #[arg(short, long)]
-    transmit_ip: Option<String>
+    transmit_ip: Option<String>,
+
+    /// Report receive/playback diagnostics to stderr every 5 seconds
+    #[arg(long, conflicts_with = "transmit_ip")]
+    diagnostics: bool,
 }
 
 
@@ -38,7 +43,7 @@ fn main() {
     if args.transmit_ip.is_none() {
         println!("receive mode: using the system default audio output");
 
-        let mut s = recv::ReceiveStream::new(args.stream_name, args.bind_ip);
+        let mut s = recv::ReceiveStream::new(args.stream_name, args.bind_ip, args.diagnostics);
         match s {
             Ok(ref mut rs) => {
                 rs.do_receive();

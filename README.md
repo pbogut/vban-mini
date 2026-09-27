@@ -13,6 +13,60 @@ The audio device used is the one set by default in your system.
 
 On Windows, receive mode automatically follows changes to the normal default playback device (not the communications default). It checks every 500 ms and reopens playback on the new output, with a brief audio gap during the switch. If the output is temporarily unavailable, it retries automatically and discards old audio so playback can resume near the live stream. The new output must support the incoming stream's sample rate and channel count.
 
+## Diagnosing audio dropouts
+
+Add `--diagnostics` in receive mode to print a summary to stderr every five seconds.
+This only adds measurements and logging; it does not change buffering, packet
+selection, audio settings, or retry behavior. Without the flag, diagnostics are off.
+
+For a longer Windows run, capture the output to a file (PowerShell or Command Prompt):
+
+```powershell
+.\vban-mini.exe --stream-name Stream1 --diagnostics > vban-diagnostics.log 2>&1
+```
+
+Use your usual stream name and other receive options. Note the approximate time of
+any audible cuts and keep running for at least another five seconds afterward so
+the next summary includes them. Stop with Ctrl+C and share the log.
+
+Each `[diag]` block includes elapsed time, Unix time, and the actual reporting
+window length. Counts and maximum durations cover that window, except where noted:
+
+- `underflows`: PortAudio reported that output ran out of audio. The first/last
+  occurrence times are seconds since diagnostics started.
+- `forward_jumps` / `jumped_slots`: sequence gaps observed on receipt;
+  `late_or_duplicate`: packets at or behind the highest observed sequence. These
+  are **not proof of network loss**: packets can arrive out of order, and a sender
+  restart can also change the sequence.
+- `selected_skipped_slots`: sequence positions skipped by the receiver when it
+  selects packets for playback. Selection does not guarantee audio was played:
+  truncated packets and unavailable output are counted separately.
+- `pending`, `pending_audio_ms`: current application queue size and nominal audio
+  duration (including any stale/duplicate packets); `peak_packets`: largest queue
+  size in the window. This does not measure the UDP socket or audio device buffers.
+- `order_wait_ms`: total time spent waiting for the expected sequence while other
+  packets are queued. An ongoing wait is split across reporting windows.
+- `max_receive_gap_ms`, `receive_idle_ms`: longest gap between matching packet
+  reads, and time since the latest read. These are **application read times**, not
+  network arrival timestamps; a blocked playback thread also makes them grow.
+- `max_loop_gap_ms`, `max_idle_sleep_ms`, `max_device_poll_ms`, `max_pa_write_ms`,
+  `max_playback_call_ms`: longest receive-loop interval, actual duration of the
+  existing 1 ms sleep, device poll, PortAudio write, and full playback call
+  (including opening/reconnecting). Blocking writes normally take some time;
+  a nonzero duration alone is not an error.
+- `audio_ms`, `format`, `packet_frames_min_max`: nominal incoming audio duration,
+  latest sample rate/channel count, and smallest/largest packet frame counts.
+- Output errors, open attempts/successes, packets skipped while output is
+  unavailable, device changes, queue resets, discarded queued packets, drained UDP
+  datagrams, socket errors, and invalid payload lengths are counted separately.
+  Intentional drains reset sequence tracking so they are not reported as loss.
+- `reported_latency_ms` and `reported_rate` are PortAudio's values from the latest
+  successful open, not measured end-to-end latency or clock drift. `last_error`
+  fields retain the latest error across windows; `None` means none observed.
+
+Reports run on the receive thread, so a stalled operation can delay a report.
+Logging and clock reads add some overhead; there is no per-packet logging.
+
 ## Building from Linux
 
 Both Make targets produce x86-64 release binaries. Install Rust/Cargo and Make first.
