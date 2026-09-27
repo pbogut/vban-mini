@@ -22,7 +22,7 @@ pub struct ReceiveStream {
     last_played_seq: u32,
     socket: UdpSocket,
     stream: Option<BlockingStream<i16>>,
-    last_frames_pushed: u8
+    last_frames_pushed: u16
 }
 
 impl ReceiveStream {

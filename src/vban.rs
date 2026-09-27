@@ -225,8 +225,8 @@ impl VBanPacket {
 
         String::from_utf8_lossy(&self.stream_name[0..nul_idx]).into()
     }
-    pub fn get_frame_count(&self) -> u8 {
-        self.smp_count + 1
+    pub fn get_frame_count(&self) -> u16 {
+        u16::from(self.smp_count) + 1
     }
 
     pub fn from_bytes<'a>(bytes: &[u8; HEADER_SIZE]) -> VBanPacket {
@@ -254,6 +254,39 @@ impl VBanPacket {
             data_format,
             stream_name,
             frame_ordering: frame_cnt
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_count_round_trips_at_boundaries() {
+        for frames in [1u16, 255, 256] {
+            let audio_data = vec![0u8; frames as usize * 2 * mem::size_of::<i16>()];
+            let packet = VBanPacket::make_audio_packet(
+                48000,
+                [0; 16],
+                frames,
+                2,
+                &audio_data,
+                VBanBitFormat::I16,
+                1
+            );
+            let (header_bytes, payload) = packet.split_at(HEADER_SIZE);
+            let header = VBanPacket::from_bytes(header_bytes.try_into().unwrap());
+
+            assert_eq!(header_bytes[5], (frames - 1) as u8);
+            assert_eq!(header.get_frame_count(), frames);
+            let expected_bytes = header.get_frame_count() as usize
+                * header.get_channels() as usize
+                * mem::size_of::<i16>();
+            assert_eq!(expected_bytes, payload.len());
+            if frames == 256 {
+                assert_eq!(expected_bytes, 1024);
+            }
         }
     }
 }
