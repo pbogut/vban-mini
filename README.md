@@ -12,3 +12,25 @@ If you are comfortable with command line interfaces and generally know how to us
 The audio device used is the one set by default in your system.
 
 On Windows, receive mode automatically follows changes to the normal default playback device (not the communications default). It checks every 500 ms and reopens playback on the new output, with a brief audio gap during the switch. If the output is temporarily unavailable, it retries automatically and discards old audio so playback can resume near the live stream. The new output must support the incoming stream's sample rate and channel count.
+
+## Building from Linux
+
+Both Make targets produce x86-64 release binaries. Install Rust/Cargo and Make first.
+
+For Linux, install `pkg-config` and the PortAudio development package (`portaudio19-dev` on Debian/Ubuntu), then run:
+
+```sh
+make linux
+```
+
+The binary is `target/x86_64-unknown-linux-gnu/release/vban-mini`. Running `make` also builds Linux.
+
+For Windows cross-compilation, install Clang and LLD (including `clang-cl` and `lld-link`), then set up the Rust target and `cargo-xwin`:
+
+```sh
+rustup target add x86_64-pc-windows-msvc
+cargo install --locked cargo-xwin
+make windows
+```
+
+The binary is `target/x86_64-pc-windows-msvc/release/vban-mini.exe`. This uses the bundled `portaudio.lib` and a static MSVC runtime. On its first run, `cargo-xwin` downloads the Windows SDK and CRT libraries and requires accepting Microsoft's license terms; see the [cargo-xwin documentation](https://github.com/rust-cross/cargo-xwin).
