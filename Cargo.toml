@@ -12,4 +12,12 @@ byteorder = "*"
 clap = { version = "4.1.11", features = ["derive"] }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.58", features = ["Win32_Media_Audio", "Win32_System_Com"] }
+windows = { version = "0.58", features = [
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

@@ -3,6 +3,7 @@ use portaudio::{Blocking, Input, PortAudio, Stream};
 use portaudio::stream::{Available, Buffer, InputSettings};
 
 use std::net::UdpSocket;
+use std::sync::atomic::{AtomicBool, Ordering};
 use crate::vban::{VBanBitFormat, VBanPacket};
 
 type BlockingStream<T> = Stream<Blocking<Buffer>, Input<T>>;
@@ -22,7 +23,7 @@ impl TransmitStream {
         Ok(new)
     }
 
-    pub fn do_send(&mut self, pa: PortAudio, transmit_ip: String) {
+    pub fn do_send(&mut self, pa: PortAudio, transmit_ip: String, stop: &AtomicBool) {
         println!("connecting to {transmit_ip}");
         self.socket.connect(transmit_ip)
             .expect("couldn't connect");
@@ -46,7 +47,7 @@ impl TransmitStream {
             stream_name_bytes[index] = c;
         }
 
-        loop {
+        while !stop.load(Ordering::Relaxed) {
             let packet;
             let read_frames;
             if let Ok(Available::Frames(available_frames)) = stream.read_available() {

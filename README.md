@@ -13,6 +13,18 @@ The audio device used is the one set by default in your system.
 
 On Windows, receive mode automatically follows changes to the normal default playback device (not the communications default). It checks every 500 ms and reopens playback on the new output, with a brief audio gap during the switch. If the output is temporarily unavailable, it retries automatically and discards old audio so playback can resume near the live stream. The new output must support the incoming stream's sample rate and channel count.
 
+## Windows tray mode
+
+To run without a console or VBScript, create a Windows shortcut with a **Target** like:
+
+```text
+"C:\Tools\vban-mini.exe" --tray --stream-name Stream1
+```
+
+Use the path to your executable. Hover over the notification-area icon to see the mode and stream name, even when no audio is arriving. If Windows hides the icon, look under the taskbar’s **Show hidden icons** arrow. Right-click the icon and choose **Exit vban-mini** to stop that instance.
+
+Without `--tray`, the app uses the console and shows no icon. Interactive shells can return to the prompt immediately for Windows GUI executables; to wait in Command Prompt, use `start "" /b /wait vban-mini.exe` followed by your usual options.
+
 ## Packet-loss recovery
 
 Receive mode plays in-order packets immediately. When a later packet exposes a

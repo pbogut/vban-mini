@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::{io, thread};
 use std::net::UdpSocket;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use crate::diagnostics::Diagnostics;
 use crate::output::Playback;
@@ -118,12 +119,12 @@ impl ReceiveStream {
         }
     }
 
-    pub fn do_receive(&mut self) {
+    pub fn do_receive(&mut self, stop: &AtomicBool) {
         if self.diagnostics.is_some() {
             eprintln!("diagnostics enabled: 5-second summaries on stderr; counters are per window, times are milliseconds unless labeled otherwise");
         }
         let mut playback = Playback::new();
-        'receive: loop {
+        'receive: while !stop.load(Ordering::Relaxed) {
             if let Some(d) = &mut self.diagnostics {
                 let now = Instant::now();
                 if d.tick(now) {
