@@ -98,6 +98,12 @@ window length. Counts and maximum durations cover that window, except where note
 Reports run on the receive thread, so a stalled operation can delay a report.
 Logging and clock reads add some overhead; there is no per-packet logging.
 
+## Installing on Windows
+
+With the x64 MSVC Rust toolchain and the Visual Studio C++ build tools installed,
+run `cargo install --path .` from the repository root. Cargo links the bundled
+`portaudio.lib` and installs `vban-mini.exe` in your Cargo bin directory.
+
 ## Building from Linux
 
 Both Make targets produce x86-64 release binaries. Install Rust/Cargo and Make first.

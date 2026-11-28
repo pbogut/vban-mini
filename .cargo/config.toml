@@ -1,0 +1,9 @@
+[target.x86_64-pc-windows-msvc]
+# The bundled PortAudio library uses the static MSVC runtime.
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.x86_64-pc-windows-msvc.portaudio]
+# The bindings already link portaudio.lib. Resolve it at the final link so the
+# repository-relative search path is independent of the crate registry path.
+rustc-link-search = ["."]
+rustc-link-lib = ["winmm", "ole32", "uuid", "setupapi", "dsound"]

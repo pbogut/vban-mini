@@ -6,7 +6,8 @@ edition = "2021"
 
 
 [dependencies]
-portaudio = "*"
+# Later versions use a different native build script.
+portaudio = "=0.7.0"
 ringbuffer = "*"
 byteorder = "*"
 clap = { version = "4.1.11", features = ["derive"] }
