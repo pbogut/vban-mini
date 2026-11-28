@@ -44,15 +44,18 @@ Add `--diagnostics` in receive mode to print a summary to stderr every five seco
 This only adds measurements and logging; it does not change buffering, packet
 selection, audio settings, or retry behavior. Without the flag, diagnostics are off.
 
-For a longer Windows run, capture the output to a file (PowerShell or Command Prompt):
+To save the summaries, pass a file path after `--diagnostics`. The receiver creates
+the file or appends to it if it already exists. This also works without a console
+in Windows tray mode. For example, in PowerShell:
 
 ```powershell
-.\vban-mini.exe --stream-name Stream1 --diagnostics > vban-diagnostics.log 2>&1
+.\vban-mini.exe --tray --stream-name Stream1 --diagnostics "$env:LOCALAPPDATA\vban-diagnostics.log"
 ```
 
 Use your usual stream name and other receive options. Note the approximate time of
 any audible cuts and keep running for at least another five seconds afterward so
-the next summary includes them. Stop with Ctrl+C and share the log.
+the next summary includes them. Stop with Ctrl+C or the tray icon’s **Exit vban-mini**
+and share the log.
 
 Each `[diag]` block includes elapsed time, Unix time, and the actual reporting
 window length. Counts and maximum durations cover that window, except where noted:

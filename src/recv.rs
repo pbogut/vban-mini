@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 use std::{io, thread};
+use std::io::Write;
 use std::net::UdpSocket;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use crate::diagnostics::Diagnostics;
@@ -23,20 +25,19 @@ impl ReceiveStream {
     pub fn new(
         stream_name: String,
         bind_ip: String,
-        diagnostics: bool,
+        diagnostics: Option<Option<PathBuf>>,
     ) -> Result<ReceiveStream, io::Error> {
-        let new = ReceiveStream {
+        let socket = UdpSocket::bind(bind_ip)?;
+        socket.set_nonblocking(true)?;
+        Ok(ReceiveStream {
             stream_name,
             pending_frames: Vec::new(),
             seen_stream_names: HashSet::<String>::new(),
             order: PacketOrder::default(),
             previous_audio: None,
-            socket:  UdpSocket::bind(bind_ip)?,
-            diagnostics: diagnostics.then(|| Diagnostics::new(Instant::now())),
-        };
-
-        new.socket.set_nonblocking(true)?;
-        Ok(new)
+            socket,
+            diagnostics: diagnostics.map(|path| Diagnostics::start(path.as_deref())).transpose()?,
+        })
     }
 
     fn get_network_data(&mut self) {
@@ -120,9 +121,6 @@ impl ReceiveStream {
     }
 
     pub fn do_receive(&mut self, stop: &AtomicBool) {
-        if self.diagnostics.is_some() {
-            eprintln!("diagnostics enabled: 5-second summaries on stderr; counters are per window, times are milliseconds unless labeled otherwise");
-        }
         let mut playback = Playback::new();
         'receive: while !stop.load(Ordering::Relaxed) {
             if let Some(d) = &mut self.diagnostics {
@@ -139,7 +137,10 @@ impl ReceiveStream {
                             }
                         })
                         .sum();
-                    d.report(now, self.pending_frames.len(), pending_audio_ms);
+                    if let Err(error) = d.report(now, self.pending_frames.len(), pending_audio_ms) {
+                        let _ = writeln!(io::stderr(), "could not write diagnostics: {error}; disabling diagnostics");
+                        self.diagnostics = None;
+                    }
                 }
             }
             let poll_started = self.diagnostics.as_ref().map(|_| Instant::now());

@@ -15,6 +15,7 @@ extern crate portaudio;
 
 use clap::Parser;
 use portaudio::PortAudio;
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 #[derive(Parser, Debug)]
@@ -30,9 +31,9 @@ struct Args {
     #[arg(short, long)]
     transmit_ip: Option<String>,
 
-    /// Report receive/playback diagnostics to stderr every 5 seconds
-    #[arg(long, conflicts_with = "transmit_ip")]
-    diagnostics: bool,
+    /// Report receive/playback diagnostics every 5 seconds (stderr, or append to FILE)
+    #[arg(long, value_name = "FILE", conflicts_with = "transmit_ip")]
+    diagnostics: Option<Option<PathBuf>>,
 
     /// Run in the Windows notification area without opening a console
     #[cfg(windows)]

@@ -1,3 +1,6 @@
+use std::fs::OpenOptions;
+use std::io::{self, Write};
+use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const REPORT_INTERVAL: Duration = Duration::from_secs(5);
@@ -39,6 +42,7 @@ pub struct Counters {
 // Observations only: nothing here decides whether to receive, queue, or play audio.
 pub struct Diagnostics {
     pub counts: Counters,
+    output: Box<dyn Write>,
     started: Instant,
     reported: Instant,
     last_loop: Instant,
@@ -59,9 +63,30 @@ fn ms(duration: Duration) -> f64 {
 }
 
 impl Diagnostics {
-    pub fn new(now: Instant) -> Self {
+    pub fn start(path: Option<&Path>) -> io::Result<Self> {
+        let mut output: Box<dyn Write> = match path {
+            Some(path) => {
+                let file = OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .map_err(|error| {
+                        io::Error::new(error.kind(), format!(
+                            "could not open diagnostics log '{}': {error}", path.display()
+                        ))
+                    })?;
+                Box::new(file)
+            }
+            None => Box::new(io::stderr()),
+        };
+        writeln!(output, "diagnostics enabled: 5-second summaries; counters are per window, times are milliseconds unless labeled otherwise")?;
+        Ok(Self::new(Instant::now(), output))
+    }
+
+    fn new(now: Instant, output: Box<dyn Write>) -> Self {
         Self {
             counts: Counters::default(),
+            output,
             started: now,
             reported: now,
             last_loop: now,
@@ -159,7 +184,7 @@ impl Diagnostics {
         now - self.reported >= REPORT_INTERVAL
     }
 
-    pub fn report(&mut self, now: Instant, pending: usize, pending_audio_ms: f64) {
+    pub fn report(&mut self, now: Instant, pending: usize, pending_audio_ms: f64) -> io::Result<()> {
         if let Some(started) = self.waiting_since.as_mut() {
             self.counts.order_wait += now - *started;
             *started = now;
@@ -170,13 +195,13 @@ impl Diagnostics {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        eprintln!(
+        let report = format!(
             "[diag +{:.1}s unix={unix_s} window={interval:.2}s]\n\
              rx: packets={} audio_ms={:.1} format={:?} packet_frames_min_max={:?} forward_jumps={} jumped_slots={} late_or_duplicate={} selected_skipped_slots={}\n\
              queue: pending={} pending_audio_ms={pending_audio_ms:.1} peak_packets={} order_wait_ms={:.1} resets={} discarded_pending={} drained_datagrams={}\n\
              timing: max_receive_gap_ms={:.1} receive_idle_ms={:.1} max_loop_gap_ms={:.1} max_idle_sleep_ms={:.1} max_device_poll_ms={:.1} max_pa_write_ms={:.1} max_playback_call_ms={:.1}\n\
              output: writes={} concealment_ms={:.1} underflows={} underflow_first_last_s={:?}/{:?} errors={} open_attempts={} opens={} unavailable_packets={} device_changes={} reported_latency_ms={:?} reported_rate={:?} last_error={:?}\n\
-             input: socket_errors={} last_socket_error={:?} truncated={} oversized={}",
+             input: socket_errors={} last_socket_error={:?} truncated={} oversized={}\n",
             (now - self.started).as_secs_f64(),
             c.packets, c.audio_ms, self.format, self.packet_frames, c.forward_jumps,
             c.jumped_slots, c.late_or_duplicate, c.playback_skipped_slots,
@@ -188,10 +213,12 @@ impl Diagnostics {
             self.output_latency_ms, self.output_sample_rate, self.last_output_error,
             c.socket_errors, self.last_socket_error, c.truncated, c.oversized,
         );
+        self.output.write_all(report.as_bytes())?;
         self.counts = Counters::default();
         self.counts.pending_peak = pending;
         self.packet_frames = None;
         self.reported = now;
+        Ok(())
     }
 }
 
@@ -202,7 +229,7 @@ mod tests {
     #[test]
     fn reordered_packets_are_not_counted_as_playback_loss() {
         let now = Instant::now();
-        let mut d = Diagnostics::new(now);
+        let mut d = Diagnostics::new(now, Box::new(io::sink()));
         for seq in [10, 12, 11, 12, 13] {
             d.received(seq, 256, Some(48000), 2, now);
         }
@@ -218,7 +245,7 @@ mod tests {
     #[test]
     fn sequence_wrap_and_intentional_drain_do_not_look_like_loss() {
         let now = Instant::now();
-        let mut d = Diagnostics::new(now);
+        let mut d = Diagnostics::new(now, Box::new(io::sink()));
         for seq in [u32::MAX - 1, u32::MAX, 0, 1] {
             d.received(seq, 256, Some(48000), 2, now);
             d.selected(seq, now);
@@ -235,7 +262,7 @@ mod tests {
     #[test]
     fn measures_wait_and_actual_selected_gap() {
         let now = Instant::now();
-        let mut d = Diagnostics::new(now);
+        let mut d = Diagnostics::new(now, Box::new(io::sink()));
         d.selected(1, now);
         d.waiting(now);
         d.waiting(now + Duration::from_millis(10));
@@ -252,11 +279,11 @@ mod tests {
     #[test]
     fn reporting_preserves_sequence_tracking_and_splits_ongoing_wait() {
         let now = Instant::now();
-        let mut d = Diagnostics::new(now);
+        let mut d = Diagnostics::new(now, Box::new(io::sink()));
         d.received(1, 256, Some(48000), 2, now);
         d.selected(1, now);
         d.waiting(now + Duration::from_secs(4));
-        d.report(now + Duration::from_secs(5), 1, 256.0 / 48.0);
+        d.report(now + Duration::from_secs(5), 1, 256.0 / 48.0).unwrap();
         assert_eq!(d.counts.packets, 0);
         assert_eq!(d.counts.order_wait, Duration::ZERO);
         assert_eq!(d.counts.pending_peak, 1);
